@@ -13,7 +13,8 @@ const {
   resolveDateRange,
   toVnDateKey,
 } = require('../utils/date');
-const { escapeHtml, formatVnd } = require('../utils/text');
+const { escapeHtml, formatVnd, matchExcludeKeyword } = require('../utils/text');
+const { parseVndAmountString } = require('../utils/vcbParser');
 
 function createTelegramBot({ onReloadCron } = {}) {
   if (!config.BOT_TOKEN) {
@@ -306,6 +307,49 @@ function createTelegramBot({ onReloadCron } = {}) {
     });
   });
 
+  async function handleManualRecord(ctx, type) {
+    const raw = (ctx.match || '').trim();
+    const parts = raw.split(/\s+/);
+    const amount = parseVndAmountString(parts[0] || '');
+    if (!amount) {
+      const cmd = type === 'INCOME' ? '/thu' : '/chi';
+      return ctx.reply(
+        `👉 Cách ghi nhanh: <code>${cmd} 5000000 Khach chuyen khoan</code>`,
+        { parse_mode: 'HTML' }
+      );
+    }
+    const desc =
+      parts.slice(1).join(' ').trim() ||
+      (type === 'INCOME' ? 'Ghi nhận tiền vào thủ công' : 'Ghi nhận tiền ra thủ công');
+    const s = db.getAllSettings();
+    const matchedKw = matchExcludeKeyword(desc, s.excludeKeywords);
+
+    const created = db.insertTransactionIfNew({
+      messageId: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      type,
+      amount,
+      balanceAfter: null,
+      accountNumber: null,
+      description: desc,
+      rawSubject: 'Ghi nhanh Telegram',
+      transactionDate: new Date(),
+      isExcluded: Boolean(matchedKw),
+      excludedReason: matchedKw ? `Tự động: ${matchedKw}` : null,
+      isMock: false,
+    });
+
+    if (created) {
+      const { summary } = db.getSummaryForRange(created.dateKey, created.dateKey);
+      await ctx.reply(buildInstantTxHtml(created, summary), {
+        parse_mode: 'HTML',
+        reply_markup: buildInstantAlertKeyboard(created),
+      });
+    }
+  }
+
+  bot.command('thu', (ctx) => handleManualRecord(ctx, 'INCOME'));
+  bot.command('chi', (ctx) => handleManualRecord(ctx, 'EXPENSE'));
+
   bot.command('dongbo', async (ctx) => {
     const waitMsg = await ctx.reply('🔄 Đang quét hộp thư Gmail Vietcombank...');
     const res = await syncGmailTransactions({
@@ -519,6 +563,8 @@ function createTelegramBot({ onReloadCron } = {}) {
         { command: '7ngay', description: 'Báo cáo 7 ngày gần nhất' },
         { command: 'thangnay', description: 'Báo cáo tháng này' },
         { command: 'dongbo', description: 'Quét Gmail Vietcombank ngay' },
+        { command: 'thu', description: 'Ghi nhanh tiền vào (/thu 500000 Noi dung)' },
+        { command: 'chi', description: 'Ghi nhanh tiền ra (/chi 150000 Noi dung)' },
         { command: 'giaodich', description: 'Quản lý & loại trừ giao dịch' },
         { command: 'tukhoa', description: 'Từ khóa tự động loại trừ' },
         { command: 'baocao', description: 'Gửi thử báo cáo tổng kết' },

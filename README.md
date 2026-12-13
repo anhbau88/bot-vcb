@@ -68,6 +68,31 @@ Nếu bot bán hàng cũ (`tele-shop-bot`) vẫn đang chạy với token `@botb
 - `/menu` — Bảng điều khiển dòng tiền hôm nay & nút bấm nhanh
 - `/homnay`, `/homqua`, `/7ngay`, `/thangnay` — Xem Thực dương theo khoảng ngày
 - `/dongbo` — Quét Gmail Vietcombank ngay lập tức
+- `/thu 5000000 Noi dung` — Ghi nhanh 1 khoản tiền vào
+- `/chi 150000 Noi dung` — Ghi nhanh 1 khoản tiền ra
 - `/giaodich` — Danh sách giao dịch gần nhất kèm nút bấm **Loại trừ**
 - `/tukhoa`, `/them_tukhoa <từ>`, `/xoa_tukhoa <từ>` — Quản lý từ khóa vay/mượn
 - `/caidat`, `/gio_baocao 23:00`, `/chuky 5` — Cài đặt thông báo & lịch quét
+
+---
+
+## 📱 Tự động nhận TIỀN VÀO từ SMS Vietcombank bằng iPhone Shortcuts (2 phút)
+
+Mặc định Vietcombank chỉ gửi biên lai **tiền đi** qua Gmail; còn **tiền vào** sẽ báo qua SMS Banking / OTT. Để bot tự động nhận **cả tiền vào lẫn tiền ra tức thì sau 2 giây** (và tự chống trùng với Gmail):
+
+1. Mở ứng dụng **Phím tắt (Shortcuts)** trên iPhone -> chọn tab **Tự động hóa (Automation)** ở thanh dưới cùng.
+2. Bấm dấu **`+`** góc trên phải -> chọn **Tin nhắn (Message)**.
+3. Cấu hình điều kiện:
+   - **Tin nhắn chứa (Message Contains):** nhập `VND` *(để trống ô Người gửi nếu không có Vietcombank trong danh bạ — bot tự lọc bỏ OTP/tin nhắn thường)*.
+   - Chọn **Chạy ngay lập tức (Run Immediately)** -> bấm **Tiếp (Next)**.
+4. Chọn **Tự động hóa trống mới (New Blank Automation)** -> bấm **Thêm tác vụ (Add Action)**.
+5. Tìm và chọn **Lấy nội dung của URL (Get Contents of URL)**:
+   - **URL:** dán link Render của bạn kèm mật khẩu `DASHBOARD_PASSWORD`:
+     `https://<ten-app-cua-ban>.onrender.com/api/webhook/vcb?secret=<DASHBOARD_PASSWORD>`
+   - Bấm mũi tên mở rộng (`>`):
+     - **Phương thức (Method):** `POST`
+     - **Phần nội dung yêu cầu (Request Body):** `JSON`
+     - Bấm **Thêm trường mới** -> kiểu **Văn bản (Text)**:
+       - Khóa (`Key`): `text`
+       - Giá trị (`Text`): chạm vào ô rồi chọn **`Đầu vào phím tắt` (`Shortcut Input`)** ở thanh gợi ý bàn phím.
+6. Bấm **Xong (Done)** để lưu! Từ giờ mỗi khi có SMS biến động số dư `+VND` hay `-VND`, iPhone tự đẩy lên bot và gửi thông báo Telegram ngay lập tức.

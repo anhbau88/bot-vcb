@@ -6,6 +6,8 @@ const db = require('../db/database');
 const { syncGmailTransactions } = require('../services/gmailSync');
 const { getSchedulerStatus, reloadScheduler } = require('../services/scheduler');
 const { resolveDateRange } = require('../utils/date');
+const { parseVietcombankEmail } = require('../utils/vcbParser');
+const { matchExcludeKeyword } = require('../utils/text');
 const { renderDashboardHtml } = require('./dashboardHtml');
 
 const SECURITY_HEADERS = {
@@ -68,7 +70,7 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
-function readJsonBody(req) {
+function readRawBody(req) {
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
@@ -77,16 +79,19 @@ function readJsonBody(req) {
         reject(new Error('Body too large'));
       }
     });
-    req.on('end', () => {
-      if (!raw.trim()) return resolve({});
-      try {
-        resolve(JSON.parse(raw));
-      } catch {
-        reject(new Error('Invalid JSON'));
-      }
-    });
+    req.on('end', () => resolve(raw));
     req.on('error', reject);
   });
+}
+
+async function readJsonBody(req) {
+  const raw = await readRawBody(req);
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error('Invalid JSON');
+  }
 }
 
 function createWebServer({ onSendInstantAlert, onSendDailyReport }) {
@@ -121,7 +126,154 @@ function createWebServer({ onSendInstantAlert, onSendDailyReport }) {
         );
       }
 
-      // Strictly enforce DASHBOARD_PASSWORD on ALL /api/* routes (fail-closed!)
+      // Secure Webhook for iPhone Shortcuts (SMS Banking) / Android OTT Forwarder
+      if (method === 'POST' && pathname === '/api/webhook/vcb') {
+        const expectedSecret = config.WEBHOOK_SECRET;
+        if (!expectedSecret) {
+          return sendJson(res, 403, {
+            error: 'Webhook đang bị khóa vì chưa cấu hình WEBHOOK_SECRET hoặc DASHBOARD_PASSWORD.',
+          });
+        }
+
+        const ip = getClientIp(req);
+        if (isIpRateLimited(ip)) {
+          return sendJson(res, 429, { error: 'Quá nhiều lần xác thực sai. Thử lại sau 15 phút.' });
+        }
+
+        const rawBody = await readRawBody(req);
+        let parsedBody = {};
+        if (rawBody.trim().startsWith('{')) {
+          try {
+            parsedBody = JSON.parse(rawBody);
+          } catch {
+            parsedBody = { text: rawBody };
+          }
+        } else if (rawBody.trim()) {
+          parsedBody = { text: rawBody };
+        }
+
+        const authHeader = String(req.headers['authorization'] || '');
+        const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+          ? authHeader.slice(7).trim()
+          : '';
+        const suppliedSecret =
+          req.headers['x-webhook-secret'] ||
+          bearerToken ||
+          url.searchParams.get('secret') ||
+          parsedBody.secret ||
+          '';
+
+        if (!timingSafePasswordEquals(suppliedSecret, expectedSecret)) {
+          if (suppliedSecret) recordFailedAttempt(ip);
+          return sendJson(res, 401, { error: 'Sai mã bảo mật Webhook.' });
+        }
+        clearFailedAttempts(ip);
+
+        const smsText = String(
+          parsedBody.text || parsedBody.message || parsedBody.content || parsedBody.body || ''
+        ).trim();
+        const sender = String(parsedBody.sender || parsedBody.from || 'Vietcombank SMS').trim();
+        const onlyIncome =
+          url.searchParams.get('onlyIncome') === 'true' || Boolean(parsedBody.onlyIncome);
+
+        if (!smsText) {
+          return sendJson(res, 400, { success: false, error: 'Thiếu nội dung tin nhắn (text).' });
+        }
+
+        const parsedTx = parseVietcombankEmail({
+          subject: sender,
+          text: smsText,
+          date: new Date(),
+        });
+
+        if (!parsedTx) {
+          return sendJson(res, 200, {
+            success: true,
+            skipped: true,
+            reason: 'Tin nhắn không phải biến động số dư (ví dụ OTP hoặc quảng cáo).',
+          });
+        }
+
+        if (onlyIncome && parsedTx.type !== 'INCOME') {
+          return sendJson(res, 200, {
+            success: true,
+            skipped: true,
+            reason: 'Bỏ qua giao dịch chi vì đang bật onlyIncome=true.',
+          });
+        }
+
+        const normalizedForHash = smsText.replace(/\s+/g, ' ').trim().toLowerCase();
+        const hash = crypto.createHash('sha256').update(normalizedForHash).digest('hex').slice(0, 24);
+        const messageId = `sms-${hash}`;
+
+        if (db.hasMessageId(messageId)) {
+          return sendJson(res, 200, {
+            success: true,
+            duplicate: true,
+            message: 'Giao dịch SMS này đã được lưu trước đó.',
+          });
+        }
+
+        const crossDup = db.findCrossSourceDuplicate({
+          messageId,
+          type: parsedTx.type,
+          amount: parsedTx.amount,
+          transactionDate: parsedTx.transactionDate,
+        });
+        if (crossDup) {
+          return sendJson(res, 200, {
+            success: true,
+            duplicate: true,
+            message: 'Giao dịch này đã được đồng bộ từ Gmail trước đó.',
+          });
+        }
+
+        const settings = db.getAllSettings();
+        const matchedKw = matchExcludeKeyword(parsedTx.description, settings.excludeKeywords);
+
+        const created = db.insertTransactionIfNew({
+          messageId,
+          type: parsedTx.type,
+          amount: parsedTx.amount,
+          balanceAfter: parsedTx.balanceAfter,
+          accountNumber: parsedTx.accountNumber,
+          description: parsedTx.description,
+          rawSubject: sender.slice(0, 120),
+          transactionDate: parsedTx.transactionDate,
+          isExcluded: Boolean(matchedKw),
+          excludedReason: matchedKw ? `Tự động: ${matchedKw}` : null,
+          isMock: false,
+        });
+
+        if (!created) {
+          return sendJson(res, 200, {
+            success: true,
+            duplicate: true,
+            message: 'Giao dịch đã tồn tại.',
+          });
+        }
+
+        db.addSyncLog({
+          source: 'SMS_WEBHOOK',
+          status: 'SUCCESS',
+          importedCount: 1,
+          message: `Nhận giao dịch ${created.type} ${created.amount.toLocaleString('vi-VN')} ₫ từ SMS Webhook.`,
+        });
+
+        if (settings.instantAlertEnabled && typeof onSendInstantAlert === 'function') {
+          await onSendInstantAlert(created).catch((err) => {
+            console.error('[Webhook] Instant alert error:', err.message);
+          });
+        }
+
+        return sendJson(res, 200, {
+          success: true,
+          imported: true,
+          transaction: created,
+        });
+      }
+
+      // Strictly enforce DASHBOARD_PASSWORD on ALL other /api/* routes (fail-closed!)
       if (pathname.startsWith('/api/')) {
         if (!config.DASHBOARD_PASSWORD) {
           return sendJson(res, 403, {

@@ -153,6 +153,42 @@ function hasMessageId(messageId) {
   return Boolean(row);
 }
 
+/**
+ * Prevents double-counting when the same transaction arrives from both SMS Webhook ("sms-...")
+ * and Gmail IMAP email ("<...>") within +/- 3 minutes with identical type and VND amount.
+ */
+function findCrossSourceDuplicate({ messageId, type, amount, transactionDate }) {
+  const isSms = String(messageId || '').startsWith('sms-');
+  const isManual = String(messageId || '').startsWith('manual-');
+  if (isManual) return null;
+
+  const targetMs =
+    transactionDate instanceof Date
+      ? transactionDate.getTime()
+      : new Date(transactionDate).getTime();
+  if (!Number.isFinite(targetMs)) return null;
+
+  const minIso = new Date(targetMs - 3 * 60 * 1000).toISOString();
+  const maxIso = new Date(targetMs + 3 * 60 * 1000).toISOString();
+
+  const rows = db
+    .prepare(
+      `SELECT * FROM transactions
+       WHERE type = ? AND amount = ? AND is_mock = 0
+         AND transaction_date >= ? AND transaction_date <= ?`
+    )
+    .all(type, Math.round(amount), minIso, maxIso);
+
+  for (const row of rows) {
+    const rowIsSms = String(row.message_id || '').startsWith('sms-');
+    // Only deduplicate across different sources (SMS vs Gmail email)
+    if (rowIsSms !== isSms) {
+      return mapTx(row);
+    }
+  }
+  return null;
+}
+
 function getExistingMessageIds(ids) {
   if (!ids || ids.length === 0) return new Set();
   const existing = new Set();
@@ -443,6 +479,7 @@ module.exports = {
   setSetting,
   getAllSettings,
   hasMessageId,
+  findCrossSourceDuplicate,
   getExistingMessageIds,
   insertTransactionIfNew,
   getTransactionById,

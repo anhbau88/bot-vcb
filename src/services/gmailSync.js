@@ -221,6 +221,18 @@ async function syncGmailTransactions(options = {}) {
                 continue;
               }
 
+              // Skip if this exact transaction already arrived via iPhone SMS Webhook
+              const crossDup = db.findCrossSourceDuplicate({
+                messageId,
+                type: vcbTx.type,
+                amount: vcbTx.amount,
+                transactionDate: vcbTx.transactionDate,
+              });
+              if (crossDup) {
+                skippedCount += 1;
+                continue;
+              }
+
               const matchedKw = matchExcludeKeyword(
                 `${vcbTx.description} ${parsed.subject || ''}`,
                 excludeKeywords

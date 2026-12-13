@@ -54,3 +54,32 @@ test('parses VCB balance alert (+INCOME) and ignores promo emails', () => {
   });
   assert.equal(promo, null);
 });
+
+test('parses real Vietcombank SMS Banking messages (INCOME & EXPENSE & 2-digit year)', () => {
+  const smsIn = parseVietcombankEmail({
+    subject: 'Vietcombank',
+    text: 'SD TK 1012345678 +5,500,000VND luc 13-12-2026 17:45:12. SD 28,450,000VND. Ref MBVCB.123456.NGUYEN VAN A chuyen tien hop dong',
+  });
+  assert.ok(smsIn);
+  assert.equal(smsIn.type, 'INCOME');
+  assert.equal(smsIn.amount, 5500000);
+  assert.equal(smsIn.balanceAfter, 28450000);
+  assert.equal(toVnDateKey(smsIn.transactionDate), '2026-12-13');
+  assert.match(smsIn.description, /NGUYEN VAN A chuyen tien hop dong/i);
+
+  const smsShortYear = parseVietcombankEmail({
+    subject: 'Vietcombank',
+    text: 'TK 1012345678 GD: +1,200,000VND 13/12/26 17:55 SD: 31,300,000VND ND: NGUYEN THI B tra tien hang',
+  });
+  assert.ok(smsShortYear);
+  assert.equal(smsShortYear.type, 'INCOME');
+  assert.equal(smsShortYear.amount, 1200000);
+  assert.equal(toVnDateKey(smsShortYear.transactionDate), '2026-12-13');
+  assert.equal(smsShortYear.description, 'NGUYEN THI B tra tien hang');
+
+  const otp = parseVietcombankEmail({
+    subject: 'Vietcombank',
+    text: 'Ma OTP cua Quy khach la 482910. Hieu luc trong 2 phut. Khong chia se ma nay.',
+  });
+  assert.equal(otp, null);
+});

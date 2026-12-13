@@ -42,5 +42,10 @@ module.exports = {
     .trim()
     .replace(/\/+$/, ''),
   DASHBOARD_PASSWORD: (process.env.DASHBOARD_PASSWORD || '').trim(),
+  WEBHOOK_SECRET: (
+    process.env.WEBHOOK_SECRET ||
+    process.env.DASHBOARD_PASSWORD ||
+    ''
+  ).trim(),
   DISABLE_POLLING: parseBool(process.env.DISABLE_POLLING, false),
 };

@@ -58,14 +58,15 @@ function extractTransactionDate(text, fallbackDate) {
     }
   }
 
-  // 1. DD/MM/YYYY HH:mm(:ss)? or DD-MM-YYYY HH:mm(:ss)?
+  // 1. DD/MM/YYYY HH:mm(:ss)? or DD-MM-YYYY HH:mm(:ss)? or DD/MM/YY HH:mm(:ss)?
   const dmyTime = text.match(
-    /(?:l[úu]c|ng[àa]y(?:\s*,?\s*gi[ờo])?(?:\s+giao\s+d[ịi]ch)?|th[ờo]i\s+gian|trans\.?\s*date(?:,\s*time)?|transaction\s+date|date|time)?[^\d\n]{0,20}(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:[\s,T]+(?:l[úu]c\s*)?(\d{1,2}):(\d{2})(?::(\d{2}))?)?/i
+    /(?:l[úu]c|ng[àa]y(?:\s*,?\s*gi[ờo])?(?:\s+giao\s+d[ịi]ch)?|th[ờo]i\s+gian|trans\.?\s*date(?:,\s*time)?|transaction\s+date|date|time)?[^\d\n]{0,20}(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(?:[\s,T]+(?:l[úu]c\s*)?(\d{1,2}):(\d{2})(?::(\d{2}))?)?/i
   );
   if (dmyTime) {
     const day = Number(dmyTime[1]);
     const month = Number(dmyTime[2]);
-    const year = Number(dmyTime[3]);
+    let year = Number(dmyTime[3]);
+    if (year < 100) year += 2000;
     const hour = dmyTime[4] ? Number(dmyTime[4]) : 0;
     const minute = dmyTime[5] ? Number(dmyTime[5]) : 0;
     const second = dmyTime[6] ? Number(dmyTime[6]) : 0;
@@ -267,13 +268,14 @@ function extractAccountNumber(text) {
 
 function extractDescription(text, subject) {
   const patterns = [
-    /(?:n[ộo]i\s+dung(?:\s+giao\s+d[ịi]ch|\s+chuy[ểe]n\s+kho[ảa]n|\s+chuy[ểe]n\s+ti[ềe]n)?|di[ễe]n\s+gi[ảa]i|remarks?|description|content|details\s+of\s+payment|chi\s+ti[ếe]t\s+giao\s+d[ịi]ch)\s*(?:\/\s*[^:\n]+)?\s*[:\-]\s*([^\n\r]{2,300})/i,
+    /(?:n[ộo]i\s+dung(?:\s+giao\s+d[ịi]ch|\s+chuy[ểe]n\s+kho[ảa]n|\s+chuy[ểe]n\s+ti[ềe]n)?|di[ễe]n\s+gi[ảa]i|remarks?|description|content|details\s+of\s+payment|chi\s+ti[ếe]t\s+giao\s+d[ịi]ch|\bND)\s*(?:\/\s*[^:\n]+)?\s*[:\-]\s*([^\n\r]{2,300})/i,
     /\bRef\s*[:.]?\s*([^\n\r]{2,300})/i,
+    /(?:s[ốo]\s+d[ưư](?:\s+hi[ệe]n\s+t[ạa]i)?|\bSD)\s*[:\-]?\s*[\d.,]+\s*(?:VND|VNĐ|đ)\.?\s+([^\n\r]{3,300})/i,
   ];
   for (const re of patterns) {
     const m = text.match(re);
     if (m && m[1]) {
-      const cleaned = m[1].replace(/\s+/g, ' ').replace(/^[:\-\s]+/, '').trim();
+      const cleaned = m[1].replace(/\s+/g, ' ').replace(/^[:\-\s.]+/, '').trim();
       if (cleaned.length >= 2) return cleaned.slice(0, 260);
     }
   }
