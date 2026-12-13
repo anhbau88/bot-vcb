@@ -53,6 +53,13 @@ function initDb() {
       message TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS exclude_overrides (
+      message_id TEXT PRIMARY KEY,
+      is_excluded INTEGER NOT NULL,
+      excluded_reason TEXT,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   // Initialize default settings from environment variables if not present
@@ -342,6 +349,28 @@ function getDailyChartSeries(days = 7, now = new Date()) {
   });
 }
 
+function getExcludeOverride(messageId) {
+  const row = db
+    .prepare('SELECT is_excluded, excluded_reason FROM exclude_overrides WHERE message_id = ?')
+    .get(messageId);
+  if (!row) return null;
+  return {
+    isExcluded: Boolean(row.is_excluded),
+    excludedReason: row.excluded_reason || null,
+  };
+}
+
+function setExcludeOverride(messageId, isExcluded, excludedReason) {
+  db.prepare(
+    `INSERT INTO exclude_overrides (message_id, is_excluded, excluded_reason, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(message_id) DO UPDATE SET
+       is_excluded = excluded.is_excluded,
+       excluded_reason = excluded.excluded_reason,
+       updated_at = excluded.updated_at`
+  ).run(messageId, isExcluded ? 1 : 0, excludedReason || null, new Date().toISOString());
+}
+
 function toggleExclude(id, forceValue = null) {
   const tx = getTransactionById(id);
   if (!tx) return null;
@@ -352,6 +381,9 @@ function toggleExclude(id, forceValue = null) {
     nextReason,
     tx.id
   );
+  if (!tx.isMock && tx.messageId) {
+    setExcludeOverride(tx.messageId, nextExcluded, nextReason);
+  }
   return getTransactionById(tx.id);
 }
 
@@ -359,7 +391,128 @@ function deleteTransactionById(id) {
   const tx = getTransactionById(id);
   if (!tx) return null;
   db.prepare('DELETE FROM transactions WHERE id = ?').run(tx.id);
+  if (tx.messageId) {
+    db.prepare('DELETE FROM exclude_overrides WHERE message_id = ?').run(tx.messageId);
+  }
   return tx;
+}
+
+function exportBackupSnapshot() {
+  const manualRows = db
+    .prepare(
+      `SELECT * FROM transactions
+       WHERE is_mock = 0 AND (message_id LIKE 'manual-%' OR message_id LIKE 'sms-%')
+       ORDER BY transaction_date ASC`
+    )
+    .all()
+    .map(mapTx);
+
+  const overrideRows = db
+    .prepare('SELECT message_id, is_excluded, excluded_reason FROM exclude_overrides')
+    .all();
+  const excludeOverrides = {};
+  for (const row of overrideRows) {
+    excludeOverrides[row.message_id] = {
+      isExcluded: Boolean(row.is_excluded),
+      excludedReason: row.excluded_reason || null,
+    };
+  }
+
+  const s = getAllSettings();
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    manualTransactions: manualRows.map((tx) => ({
+      messageId: tx.messageId,
+      type: tx.type,
+      amount: tx.amount,
+      balanceAfter: tx.balanceAfter,
+      accountNumber: tx.accountNumber,
+      description: tx.description,
+      rawSubject: tx.rawSubject,
+      transactionDate: tx.transactionDate,
+      isExcluded: tx.isExcluded,
+      excludedReason: tx.excludedReason,
+    })),
+    excludeOverrides,
+    settings: {
+      bankSearchKeyword: s.bankSearchKeyword,
+      excludeKeywords: s.excludeKeywords,
+      dailyReportTime: s.dailyReportTime,
+      dailyReportEnabled: s.dailyReportEnabled,
+      instantAlertEnabled: s.instantAlertEnabled,
+      autoSyncEnabled: s.autoSyncEnabled,
+      syncIntervalMinutes: s.syncIntervalMinutes,
+    },
+  };
+}
+
+function importBackupSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') {
+    return { restoredManual: 0, restoredOverrides: 0 };
+  }
+
+  let restoredManual = 0;
+  let restoredOverrides = 0;
+
+  if (snapshot.settings && typeof snapshot.settings === 'object') {
+    const st = snapshot.settings;
+    if (typeof st.bankSearchKeyword === 'string' && st.bankSearchKeyword.trim()) {
+      setSetting('bank_search_keyword', st.bankSearchKeyword.trim());
+    }
+    if (Array.isArray(st.excludeKeywords)) {
+      setSetting('exclude_keywords', JSON.stringify(st.excludeKeywords));
+    }
+    if (typeof st.dailyReportTime === 'string' && /^\d{2}:\d{2}$/.test(st.dailyReportTime)) {
+      setSetting('daily_report_time', st.dailyReportTime);
+    }
+    if (typeof st.dailyReportEnabled === 'boolean') {
+      setSetting('daily_report_enabled', st.dailyReportEnabled ? 'true' : 'false');
+    }
+    if (typeof st.instantAlertEnabled === 'boolean') {
+      setSetting('instant_alert_enabled', st.instantAlertEnabled ? 'true' : 'false');
+    }
+    if (typeof st.autoSyncEnabled === 'boolean') {
+      setSetting('auto_sync_enabled', st.autoSyncEnabled ? 'true' : 'false');
+    }
+    if (typeof st.syncIntervalMinutes === 'number' && st.syncIntervalMinutes >= 1) {
+      setSetting('sync_interval_minutes', String(Math.min(60, Math.round(st.syncIntervalMinutes))));
+    }
+  }
+
+  if (snapshot.excludeOverrides && typeof snapshot.excludeOverrides === 'object') {
+    const updateExistingStmt = db.prepare(
+      'UPDATE transactions SET is_excluded = ?, excluded_reason = ? WHERE message_id = ?'
+    );
+    for (const [msgId, ov] of Object.entries(snapshot.excludeOverrides)) {
+      if (!msgId || !ov || typeof ov !== 'object') continue;
+      setExcludeOverride(msgId, Boolean(ov.isExcluded), ov.excludedReason || null);
+      updateExistingStmt.run(ov.isExcluded ? 1 : 0, ov.excludedReason || null, msgId);
+      restoredOverrides += 1;
+    }
+  }
+
+  if (Array.isArray(snapshot.manualTransactions)) {
+    for (const tx of snapshot.manualTransactions) {
+      if (!tx || !tx.messageId || !tx.amount) continue;
+      const inserted = insertTransactionIfNew({
+        messageId: tx.messageId,
+        type: tx.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
+        amount: tx.amount,
+        balanceAfter: tx.balanceAfter ?? null,
+        accountNumber: tx.accountNumber ?? null,
+        description: tx.description || 'Giao dịch đã sao lưu',
+        rawSubject: tx.rawSubject || 'Khôi phục từ Gmail Backup',
+        transactionDate: tx.transactionDate || new Date().toISOString(),
+        isExcluded: Boolean(tx.isExcluded),
+        excludedReason: tx.excludedReason || null,
+        isMock: false,
+      });
+      if (inserted) restoredManual += 1;
+    }
+  }
+
+  return { restoredManual, restoredOverrides };
 }
 
 function reapplyExcludeKeywords(keywords) {
@@ -497,6 +650,10 @@ module.exports = {
   getDailyChartSeries,
   toggleExclude,
   deleteTransactionById,
+  getExcludeOverride,
+  setExcludeOverride,
+  exportBackupSnapshot,
+  importBackupSnapshot,
   reapplyExcludeKeywords,
   addSyncLog,
   getRecentLogs,

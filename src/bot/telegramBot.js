@@ -2,6 +2,7 @@ const { Bot, InlineKeyboard } = require('grammy');
 const config = require('../config');
 const db = require('../db/database');
 const { syncGmailTransactions } = require('../services/gmailSync');
+const { backupStateToGmail, scheduleBackup } = require('../services/gmailBackup');
 const {
   buildDailyReportHtml,
   buildInstantTxHtml,
@@ -332,6 +333,7 @@ function createTelegramBot({ onReloadCron } = {}) {
     });
 
     if (created) {
+      scheduleBackup('quick-tx');
       const { summary } = db.getSummaryForRange(created.dateKey, created.dateKey);
       await ctx.reply(buildInstantTxHtml(created, summary), {
         parse_mode: 'HTML',
@@ -383,6 +385,7 @@ function createTelegramBot({ onReloadCron } = {}) {
     const next = Array.from(new Set([...s.excludeKeywords, kw]));
     db.setSetting('exclude_keywords', JSON.stringify(next));
     const applied = db.reapplyExcludeKeywords(next);
+    scheduleBackup('add-keyword');
     await ctx.reply(
       `✅ Đã thêm từ khóa <code>${escapeHtml(kw)}</code>${applied > 0 ? ` và tự động loại trừ thêm <b>${applied}</b> giao dịch cũ` : ''}.`,
       { parse_mode: 'HTML' }
@@ -397,6 +400,7 @@ function createTelegramBot({ onReloadCron } = {}) {
     const s = db.getAllSettings();
     const next = s.excludeKeywords.filter((k) => k.toLowerCase() !== kw);
     db.setSetting('exclude_keywords', JSON.stringify(next));
+    scheduleBackup('remove-keyword');
     await ctx.reply(`✅ Đã xóa từ khóa <code>${escapeHtml(kw)}</code>.`, { parse_mode: 'HTML' });
   });
 
@@ -409,6 +413,7 @@ function createTelegramBot({ onReloadCron } = {}) {
     }
     db.setSetting('daily_report_time', time);
     if (typeof onReloadCron === 'function') onReloadCron();
+    scheduleBackup('change-report-time');
     await ctx.reply(`✅ Đã đổi giờ gửi báo cáo hàng ngày sang <b>${time}</b> (giờ Việt Nam).`, {
       parse_mode: 'HTML',
     });
@@ -423,9 +428,24 @@ function createTelegramBot({ onReloadCron } = {}) {
     }
     db.setSetting('sync_interval_minutes', String(mins));
     if (typeof onReloadCron === 'function') onReloadCron();
+    scheduleBackup('change-sync-interval');
     await ctx.reply(`✅ Đã đổi chu kỳ quét Gmail tự động sang <b>mỗi ${mins} phút</b>.`, {
       parse_mode: 'HTML',
     });
+  });
+
+  bot.command('saoluu', async (ctx) => {
+    const res = await backupStateToGmail('manual-cmd');
+    if (res.success) {
+      await ctx.reply(
+        `☁️ <b>Đã sao lưu an toàn lên Gmail (thư mục VCB-Cashflow-Backup)!</b>\n• Giao dịch nhập tay/SMS: <b>${res.manualCount ?? 0}</b>\n• Đánh dấu Loại trừ: <b>${res.overrideCount ?? 0}</b>`,
+        { parse_mode: 'HTML' }
+      );
+    } else {
+      await ctx.reply(`❌ Sao lưu thất bại: ${escapeHtml(res.message || 'Lỗi không xác định')}`, {
+        parse_mode: 'HTML',
+      });
+    }
   });
 
   // ==================== INLINE BUTTON CALLBACKS ====================
@@ -505,6 +525,7 @@ function createTelegramBot({ onReloadCron } = {}) {
     if (!updated) {
       return ctx.answerCallbackQuery({ text: 'Không tìm thấy giao dịch.', show_alert: true });
     }
+    scheduleBackup('toggle-alert');
     await ctx.answerCallbackQuery({
       text: updated.isExcluded ? '🚫 Đã loại trừ khỏi Thực dương!' : '✅ Đã tính lại vào Thực dương!',
     });
@@ -524,6 +545,7 @@ function createTelegramBot({ onReloadCron } = {}) {
     if (!deleted) {
       return ctx.answerCallbackQuery({ text: 'Giao dịch đã được xóa trước đó.', show_alert: true });
     }
+    scheduleBackup('delete-tx');
     await ctx.answerCallbackQuery({ text: '🗑️ Đã xóa giao dịch!' });
     const { summary } = db.getSummaryForRange(deleted.dateKey, deleted.dateKey);
     const netIcon = summary.netCashflow >= 0 ? '🟢' : '🔴';
@@ -541,6 +563,7 @@ function createTelegramBot({ onReloadCron } = {}) {
     if (!updated) {
       return ctx.answerCallbackQuery({ text: 'Không tìm thấy giao dịch.', show_alert: true });
     }
+    scheduleBackup('toggle-list');
     await ctx.answerCallbackQuery({
       text: updated.isExcluded ? '🚫 Đã loại trừ!' : '✅ Đã tính lại!',
     });
@@ -550,6 +573,7 @@ function createTelegramBot({ onReloadCron } = {}) {
   bot.callbackQuery('cfg_toggle_instant', async (ctx) => {
     const s = db.getAllSettings();
     db.setSetting('instant_alert_enabled', s.instantAlertEnabled ? 'false' : 'true');
+    scheduleBackup('cfg-instant');
     await ctx.answerCallbackQuery({ text: 'Đã cập nhật thông báo tức thì!' });
     await renderSettingsPanel(ctx, true);
   });
@@ -558,6 +582,7 @@ function createTelegramBot({ onReloadCron } = {}) {
     const s = db.getAllSettings();
     db.setSetting('daily_report_enabled', s.dailyReportEnabled ? 'false' : 'true');
     if (typeof onReloadCron === 'function') onReloadCron();
+    scheduleBackup('cfg-daily');
     await ctx.answerCallbackQuery({ text: 'Đã cập nhật báo cáo cuối ngày!' });
     await renderSettingsPanel(ctx, true);
   });
@@ -566,6 +591,7 @@ function createTelegramBot({ onReloadCron } = {}) {
     const s = db.getAllSettings();
     db.setSetting('auto_sync_enabled', s.autoSyncEnabled ? 'false' : 'true');
     if (typeof onReloadCron === 'function') onReloadCron();
+    scheduleBackup('cfg-autosync');
     await ctx.answerCallbackQuery({ text: 'Đã cập nhật quét Gmail tự động!' });
     await renderSettingsPanel(ctx, true);
   });

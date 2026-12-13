@@ -3,6 +3,7 @@ const db = require('./db/database');
 const { createTelegramBot } = require('./bot/telegramBot');
 const { configureScheduler, reloadScheduler } = require('./services/scheduler');
 const { syncGmailTransactions } = require('./services/gmailSync');
+const { restoreStateFromGmail } = require('./services/gmailBackup');
 const { createWebServer } = require('./server/webServer');
 
 async function bootstrap() {
@@ -31,10 +32,20 @@ async function bootstrap() {
     onDailyReport: sendDailyReport,
   });
 
-  // 3. Initial silent backfill sync on boot (restores last 30 days on fresh Render restarts without spamming old alerts)
+  // 3. Initial boot recovery:
+  //    (a) Restore manual incomes, SMS rows, exclude overrides & settings from Gmail Backup Vault
+  //    (b) Silent backfill sync of last 30 days of Vietcombank emails (no spam!)
   const settings = db.getAllSettings();
   if (settings.gmailUser && settings.gmailAppPassword) {
     setTimeout(async () => {
+      console.log('☁️ Đang khôi phục dữ liệu sao lưu từ Gmail (VCB-Cashflow-Backup)...');
+      const restoreRes = await restoreStateFromGmail();
+      if (restoreRes.restored) {
+        reloadScheduler();
+        console.log(
+          `[BootRestore] Đã khôi phục ${restoreRes.restoredManual} GD nhập tay/SMS và ${restoreRes.restoredOverrides} trạng thái Loại trừ.`
+        );
+      }
       console.log('🔄 Chạy đồng bộ nền khởi tạo (30 ngày gần nhất, không spam tin nhắn cũ)...');
       const res = await syncGmailTransactions({
         source: 'BOOT_BACKFILL',

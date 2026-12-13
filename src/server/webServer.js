@@ -4,6 +4,7 @@ const { URL } = require('node:url');
 const config = require('../config');
 const db = require('../db/database');
 const { syncGmailTransactions } = require('../services/gmailSync');
+const { scheduleBackup } = require('../services/gmailBackup');
 const { getSchedulerStatus, reloadScheduler } = require('../services/scheduler');
 const { resolveDateRange } = require('../utils/date');
 const { parseVietcombankEmail } = require('../utils/vcbParser');
@@ -259,6 +260,7 @@ function createWebServer({ onSendInstantAlert, onSendDailyReport }) {
           importedCount: 1,
           message: `Nhận giao dịch ${created.type} ${created.amount.toLocaleString('vi-VN')} ₫ từ SMS Webhook.`,
         });
+        scheduleBackup('sms-webhook');
 
         if (settings.instantAlertEnabled && typeof onSendInstantAlert === 'function') {
           await onSendInstantAlert(created).catch((err) => {
@@ -334,6 +336,7 @@ function createWebServer({ onSendInstantAlert, onSendDailyReport }) {
         const forceVal = typeof body.isExcluded === 'boolean' ? body.isExcluded : null;
         const updated = db.toggleExclude(id, forceVal);
         if (!updated) return sendJson(res, 404, { error: 'Không tìm thấy giao dịch.' });
+        scheduleBackup('web-toggle');
         return sendJson(res, 200, { transaction: updated });
       }
 
@@ -419,6 +422,7 @@ function createWebServer({ onSendInstantAlert, onSendDailyReport }) {
           db.reapplyExcludeKeywords(clean);
         }
         reloadScheduler();
+        scheduleBackup('web-settings');
         return sendJson(res, 200, {
           success: true,
           message: 'Đã lưu cài đặt và cập nhật lịch chạy tự động.',

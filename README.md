@@ -6,6 +6,7 @@
 - **Thông báo Telegram tức thì** khi có giao dịch mới kèm **Thực dương tạm tính trong ngày** và nút bấm **`🚫 Loại trừ`** ngay dưới tin nhắn.
 - **Tự động gửi báo cáo tổng kết lúc `23:00` hàng ngày** (múi giờ `Asia/Ho_Chi_Minh`).
 - **Web Dashboard Dark Mode** tích hợp sẵn ngay trên URL deploy (4 thẻ KPI, biểu đồ 7/30 ngày, bộ lọc ngày, nút gạt Loại trừ tức thì, Cài đặt).
+- **Chống mất dữ liệu miễn phí 100% trên Render Free:** Mọi khoản tiền vào nhập tay, SMS webhook, trạng thái Loại trừ và cài đặt được **tự động sao lưu vào thư mục riêng `VCB-Cashflow-Backup` trong chính Gmail của bạn** (đánh dấu đã đọc, không làm rối Hộp thư đến) và tự khôi phục toàn bộ mỗi khi Render khởi động lại.
 
 ---
 

@@ -233,10 +233,19 @@ async function syncGmailTransactions(options = {}) {
                 continue;
               }
 
+              const manualOverride = db.getExcludeOverride(messageId);
               const matchedKw = matchExcludeKeyword(
                 `${vcbTx.description} ${parsed.subject || ''}`,
                 excludeKeywords
               );
+              const finalExcluded = manualOverride
+                ? manualOverride.isExcluded
+                : Boolean(matchedKw);
+              const finalReason = manualOverride
+                ? manualOverride.excludedReason
+                : matchedKw
+                  ? `Tự động: ${matchedKw}`
+                  : null;
 
               const created = db.insertTransactionIfNew({
                 messageId,
@@ -247,8 +256,8 @@ async function syncGmailTransactions(options = {}) {
                 description: vcbTx.description,
                 rawSubject: (parsed.subject || msg.envelope?.subject || '').slice(0, 260),
                 transactionDate: vcbTx.transactionDate,
-                isExcluded: Boolean(matchedKw),
-                excludedReason: matchedKw ? `Tự động: ${matchedKw}` : null,
+                isExcluded: finalExcluded,
+                excludedReason: finalReason,
                 isMock: false,
               });
 
