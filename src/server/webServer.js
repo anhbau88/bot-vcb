@@ -1,4 +1,5 @@
 const http = require('node:http');
+const crypto = require('node:crypto');
 const { URL } = require('node:url');
 const config = require('../config');
 const db = require('../db/database');
@@ -7,8 +8,63 @@ const { getSchedulerStatus, reloadScheduler } = require('../services/scheduler')
 const { resolveDateRange } = require('../utils/date');
 const { renderDashboardHtml } = require('./dashboardHtml');
 
+const SECURITY_HEADERS = {
+  'X-Robots-Tag': 'noindex, nofollow',
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cache-Control': 'no-store',
+};
+
+// Simple in-memory brute-force protection: max 8 failed attempts per IP per 15 minutes
+const failedAttempts = new Map();
+const MAX_FAILED = 8;
+const LOCK_WINDOW_MS = 15 * 60 * 1000;
+
+function getClientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function isIpRateLimited(ip) {
+  const entry = failedAttempts.get(ip);
+  if (!entry) return false;
+  if (Date.now() > entry.resetAt) {
+    failedAttempts.delete(ip);
+    return false;
+  }
+  return entry.count >= MAX_FAILED;
+}
+
+function recordFailedAttempt(ip) {
+  const now = Date.now();
+  const entry = failedAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    failedAttempts.set(ip, { count: 1, resetAt: now + LOCK_WINDOW_MS });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearFailedAttempts(ip) {
+  failedAttempts.delete(ip);
+}
+
+function timingSafePasswordEquals(supplied, expected) {
+  if (!supplied || !expected) return false;
+  const h1 = crypto.createHash('sha256').update(String(supplied)).digest();
+  const h2 = crypto.createHash('sha256').update(String(expected)).digest();
+  return crypto.timingSafeEqual(h1, h2);
+}
+
 function sendJson(res, statusCode, payload) {
-  res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+  });
   res.end(JSON.stringify(payload));
 }
 
@@ -33,12 +89,6 @@ function readJsonBody(req) {
   });
 }
 
-function isAuthorized(req) {
-  if (!config.DASHBOARD_PASSWORD) return true;
-  const supplied = req.headers['x-dashboard-password'] || '';
-  return String(supplied) === config.DASHBOARD_PASSWORD;
-}
-
 function createWebServer({ onSendInstantAlert, onSendDailyReport }) {
   const server = http.createServer(async (req, res) => {
     try {
@@ -46,34 +96,53 @@ function createWebServer({ onSendInstantAlert, onSendDailyReport }) {
       const pathname = url.pathname;
       const method = (req.method || 'GET').toUpperCase();
 
-      // Public Healthcheck endpoint for Render & UptimeRobot / cron-job.org
-      if (method === 'GET' && (pathname === '/health' || pathname === '/api/health')) {
-        const s = db.getAllSettings();
-        return sendJson(res, 200, {
-          status: 'ok',
-          service: 'vcb-cashflow-tele-bot',
-          uptimeSeconds: Math.round(process.uptime()),
-          totalTransactions: db.getTotalTransactionCount(),
-          lastSyncAt: s.lastSyncAt,
-          lastSyncStatus: s.lastSyncStatus,
-          cron: getSchedulerStatus(),
-        });
+      // Block search engines from indexing this private deployment
+      if (method === 'GET' && pathname === '/robots.txt') {
+        res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('User-agent: *\nDisallow: /\n');
       }
 
-      // Main Dark Mode Dashboard HTML
+      // Minimal public healthcheck endpoint ONLY for Render & cron-job.org keep-alive (zero sensitive info)
+      if (method === 'GET' && (pathname === '/health' || pathname === '/api/health')) {
+        return sendJson(res, 200, { status: 'ok' });
+      }
+
+      // Main Dark Mode Dashboard HTML (locked by default — data is NEVER embedded in HTML)
       if (method === 'GET' && pathname === '/') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'text/html; charset=utf-8',
+        });
         return res.end(
           renderDashboardHtml({
-            requiresAuth: Boolean(config.DASHBOARD_PASSWORD),
+            passwordConfigured: Boolean(config.DASHBOARD_PASSWORD),
             botUsername: config.BOT_USERNAME,
           })
         );
       }
 
-      // Protect all /api/* routes if DASHBOARD_PASSWORD is set
-      if (pathname.startsWith('/api/') && !isAuthorized(req)) {
-        return sendJson(res, 401, { error: 'Chưa xác thực mật khẩu Dashboard.' });
+      // Strictly enforce DASHBOARD_PASSWORD on ALL /api/* routes (fail-closed!)
+      if (pathname.startsWith('/api/')) {
+        if (!config.DASHBOARD_PASSWORD) {
+          return sendJson(res, 403, {
+            error:
+              'Trang web đang bị khóa bảo vệ vì chưa cài biến môi trường DASHBOARD_PASSWORD trên server.',
+          });
+        }
+
+        const ip = getClientIp(req);
+        if (isIpRateLimited(ip)) {
+          return sendJson(res, 429, {
+            error: 'Bạn đã nhập sai mật khẩu quá nhiều lần. Vui lòng thử lại sau 15 phút.',
+          });
+        }
+
+        const supplied = req.headers['x-dashboard-password'] || '';
+        if (!timingSafePasswordEquals(supplied, config.DASHBOARD_PASSWORD)) {
+          if (supplied) recordFailedAttempt(ip);
+          return sendJson(res, 401, { error: 'Mật khẩu không đúng.' });
+        }
+        clearFailedAttempts(ip);
       }
 
       if (method === 'GET' && pathname === '/api/dashboard') {
@@ -110,8 +179,7 @@ function createWebServer({ onSendInstantAlert, onSendDailyReport }) {
       if (method === 'POST' && toggleMatch) {
         const id = parseInt(toggleMatch[1], 10);
         const body = await readJsonBody(req);
-        const forceVal =
-          typeof body.isExcluded === 'boolean' ? body.isExcluded : null;
+        const forceVal = typeof body.isExcluded === 'boolean' ? body.isExcluded : null;
         const updated = db.toggleExclude(id, forceVal);
         if (!updated) return sendJson(res, 404, { error: 'Không tìm thấy giao dịch.' });
         return sendJson(res, 200, { transaction: updated });
@@ -176,7 +244,10 @@ function createWebServer({ onSendInstantAlert, onSendDailyReport }) {
           const mins = Math.max(1, Math.min(60, Math.round(body.syncIntervalMinutes)));
           db.setSetting('sync_interval_minutes', String(mins));
         }
-        if (typeof body.dailyReportTime === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(body.dailyReportTime)) {
+        if (
+          typeof body.dailyReportTime === 'string' &&
+          /^([01]\d|2[0-3]):[0-5]\d$/.test(body.dailyReportTime)
+        ) {
           db.setSetting('daily_report_time', body.dailyReportTime);
         }
         if (typeof body.autoSyncEnabled === 'boolean') {

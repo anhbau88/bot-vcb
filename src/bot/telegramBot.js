@@ -23,22 +23,25 @@ function createTelegramBot({ onReloadCron } = {}) {
   const bot = new Bot(config.BOT_TOKEN);
 
   function isAdmin(ctx) {
-    return Number(ctx.from?.id) === Number(config.ADMIN_ID);
+    return (
+      Number(config.ADMIN_ID) > 0 &&
+      Number(ctx.from?.id) === Number(config.ADMIN_ID)
+    );
   }
 
-  // Strictly protect personal bank cashflow data from non-admin users
+  // Strictly protect personal bank cashflow data from non-admin users (fail-closed)
   bot.use(async (ctx, next) => {
     if (ctx.chat?.type !== 'private') {
-      return; // Ignore group messages completely
+      return; // Completely ignore groups and channels
     }
     if (!isAdmin(ctx)) {
       if (ctx.callbackQuery) {
         await ctx.answerCallbackQuery({
-          text: '⛔ Bot riêng tư — bạn không có quyền truy cập.',
+          text: '⛔ Không có quyền truy cập.',
           show_alert: true,
         });
       } else if (ctx.message) {
-        await ctx.reply('⛔ Bot này là sổ dòng tiền cá nhân riêng tư.');
+        await ctx.reply('⛔ Không có quyền truy cập.');
       }
       return;
     }

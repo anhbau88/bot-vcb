@@ -1,10 +1,11 @@
-function renderDashboardHtml({ requiresAuth = false, botUsername = 'botbanacc69_bot' }) {
+function renderDashboardHtml({ passwordConfigured = false }) {
   return `<!DOCTYPE html>
 <html lang="vi" class="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dòng Tiền VCB — 24/7 Cloud Cashflow Tracker</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Dòng Tiền Cá Nhân — Private Access</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -151,31 +152,38 @@ function renderDashboardHtml({ requiresAuth = false, botUsername = 'botbanacc69_
   </style>
 </head>
 <body>
-  <header>
+  <header id="appHeader" class="hidden">
     <div class="nav-inner">
       <div class="brand">
         <div class="brand-icon">₫</div>
         <div>
-          <div>Dòng Tiền VCB • 24/7 Cloud</div>
-          <div style="font-size:11px;color:var(--muted);font-weight:400;">Telegram Bot @${botUsername}</div>
+          <div>Dòng Tiền VCB • 24/7 Private</div>
+          <div style="font-size:11px;color:var(--muted);font-weight:400;">Personal Cashflow Tracker</div>
         </div>
       </div>
       <div class="tabs">
         <button class="tab active" id="tabDash" onclick="switchTab('dash')">Tổng quan</button>
         <button class="tab" id="tabSettings" onclick="switchTab('settings')">Cài đặt</button>
       </div>
-      <div class="pill-status"><span class="dot"></span><span>Cloud 24/7 • VN</span></div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <div class="pill-status"><span class="dot"></span><span>Riêng tư • VN</span></div>
+        <button onclick="lockDashboard()" style="padding:6px 11px;font-size:12px;">🔒 Khóa lại</button>
+      </div>
     </div>
   </header>
 
-  <div id="authGate" class="auth-box ${requiresAuth ? '' : 'hidden'}">
-    <h2 style="margin:0 0 8px;">🔒 Xác thực Dashboard</h2>
-    <p style="font-size:13px;color:var(--muted);margin:0 0 18px;">Nhập mật khẩu DASHBOARD_PASSWORD để xem sổ dòng tiền cá nhân.</p>
-    <input type="password" id="passInput" placeholder="Nhập mật khẩu..." style="width:100%;margin-bottom:12px;" />
-    <button class="btn-primary" style="width:100%;" onclick="submitAuth()">Mở khóa</button>
+  <div id="authGate" class="auth-box">
+    <h2 style="margin:0 0 8px;">🔒 Khu vực riêng tư</h2>
+    ${
+      passwordConfigured
+        ? `<p style="font-size:13px;color:var(--muted);margin:0 0 18px;">Nhập mật khẩu truy cập cá nhân để mở khóa sổ dòng tiền.</p>
+    <input type="password" id="passInput" placeholder="Nhập mật khẩu..." onkeydown="if(event.key==='Enter')submitAuth()" style="width:100%;margin-bottom:12px;" />
+    <button class="btn-primary" style="width:100%;" onclick="submitAuth()">Mở khóa</button>`
+        : `<p style="font-size:13px;color:#FCA5A5;margin:0;line-height:1.6;">Trang web đang tự động khóa để bảo mật dữ liệu vì chưa thiết lập biến môi trường <b>DASHBOARD_PASSWORD</b> trên máy chủ Render.</p>`
+    }
   </div>
 
-  <main id="appMain" class="${requiresAuth ? 'hidden' : ''}">
+  <main id="appMain" class="hidden">
     <!-- DASHBOARD VIEW -->
     <div id="viewDash">
       <div class="top-bar">
@@ -322,7 +330,7 @@ function renderDashboardHtml({ requiresAuth = false, botUsername = 'botbanacc69_
       transactions: [],
       chartData: [],
       keywords: [],
-      authToken: localStorage.getItem('vcb_dash_pass') || '',
+      authToken: sessionStorage.getItem('vcb_dash_pass') || '',
     };
     let chartInstance = null;
 
@@ -356,21 +364,39 @@ function renderDashboardHtml({ requiresAuth = false, botUsername = 'botbanacc69_
       if (state.authToken) headers['x-dashboard-password'] = state.authToken;
       const res = await fetch(url, Object.assign({}, opts, { headers }));
       const data = await res.json().catch(() => ({}));
-      if (res.status === 401) {
-        document.getElementById('authGate').classList.remove('hidden');
+      if (res.status === 401 || res.status === 403 || res.status === 429) {
+        sessionStorage.removeItem('vcb_dash_pass');
+        state.authToken = '';
+        document.getElementById('appHeader').classList.add('hidden');
         document.getElementById('appMain').classList.add('hidden');
-        throw new Error('Sai mật khẩu hoặc phiên hết hạn.');
+        document.getElementById('authGate').classList.remove('hidden');
+        throw new Error(data.error || 'Chưa xác thực hoặc sai mật khẩu.');
       }
       if (!res.ok) throw new Error(data.error || data.message || 'Lỗi máy chủ');
       return data;
     }
 
+    function lockDashboard() {
+      sessionStorage.removeItem('vcb_dash_pass');
+      state.authToken = '';
+      state.transactions = [];
+      document.getElementById('appHeader').classList.add('hidden');
+      document.getElementById('appMain').classList.add('hidden');
+      document.getElementById('authGate').classList.remove('hidden');
+      const inp = document.getElementById('passInput');
+      if (inp) { inp.value = ''; inp.focus(); }
+    }
+
     async function submitAuth() {
-      state.authToken = document.getElementById('passInput').value.trim();
-      localStorage.setItem('vcb_dash_pass', state.authToken);
+      const inp = document.getElementById('passInput');
+      if (!inp) return;
+      state.authToken = inp.value.trim();
+      if (!state.authToken) return showToast('Vui lòng nhập mật khẩu.', true);
+      sessionStorage.setItem('vcb_dash_pass', state.authToken);
       try {
         await loadDashboard();
         document.getElementById('authGate').classList.add('hidden');
+        document.getElementById('appHeader').classList.remove('hidden');
         document.getElementById('appMain').classList.remove('hidden');
       } catch (e) {
         showToast(e.message, true);
@@ -602,9 +628,10 @@ function renderDashboardHtml({ requiresAuth = false, botUsername = 'botbanacc69_
       } catch (e) { showToast(e.message, true); }
     }
 
-    if (!${requiresAuth ? 'true' : 'false'} || state.authToken) {
+    if (${passwordConfigured ? 'true' : 'false'} && state.authToken) {
       loadDashboard().then(() => {
         document.getElementById('authGate').classList.add('hidden');
+        document.getElementById('appHeader').classList.remove('hidden');
         document.getElementById('appMain').classList.remove('hidden');
       }).catch(() => {});
     }
