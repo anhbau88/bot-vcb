@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: vcb-cashflow-bot
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: npm install
+    startCommand: node src/index.js
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: BOT_USERNAME
+        sync: false
+      - key: ADMIN_ID
+        sync: false
+      - key: GMAIL_USER
+        sync: false
+      - key: GMAIL_APP_PASSWORD
+        sync: false
+      - key: BANK_SEARCH_KEYWORD
+        value: Vietcombank
+      - key: DEFAULT_EXCLUDE_KEYWORDS
+        value: cho vay,muon tien,tra no,noi bo
+      - key: DAILY_REPORT_TIME
+        value: "23:00"
+      - key: DAILY_REPORT_ENABLED
+        value: "true"
+      - key: INSTANT_TELEGRAM_ALERT
+        value: "true"
+      - key: AUTO_SYNC_ENABLED
+        value: "true"
+      - key: SYNC_INTERVAL_MINUTES
+        value: "5"
+      - key: DASHBOARD_PASSWORD
+        sync: false

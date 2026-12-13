@@ -1,0 +1,21 @@
+{
+  "name": "vcb-cashflow-tele-bot",
+  "version": "2.0.0",
+  "description": "24/7 Personal Vietcombank Cashflow Tracker & Telegram Notification Bot (Render Cloud Ready)",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test src/utils/vcbParser.test.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1",
+    "grammy": "^1.46.0",
+    "imapflow": "^1.0.193",
+    "mailparser": "^3.7.4",
+    "node-cron": "^4.2.1"
+  }
+}
