@@ -316,9 +316,73 @@ function parseVietcombankEmail({ subject = '', text = '', html = '', date }) {
   };
 }
 
+/**
+ * Parses quick Vietnamese money text into an INCOME amount + optional description.
+ * Supports: "500000", "500.000", "500,000", "500k", "5tr", "5.5tr", "5,5tr", "1tr5",
+ * "500k Khach chuyen", "+2tr Thanh toan hop dong", "1,200,000 VND tien hang".
+ * Rejects numbers < 1000 VND to prevent accidental single-digit typos.
+ */
+function parseQuickIncomeInput(rawText) {
+  const input = String(rawText || '').trim();
+  if (!input || input.startsWith('/') || input.startsWith('-')) return null;
+
+  // Pattern A: shorthand like "1tr5", "2tr25", "5tr500"
+  const trCompact = input.match(/^\+?\s*(\d{1,4})\s*(?:tr|tri[ệe]u)\s*(\d{1,3})\b(?:\s*(?:vnd|vnđ|đ|d)\b)?(?:\s+([\s\S]+))?$/i);
+  if (trCompact) {
+    const whole = parseInt(trCompact[1], 10);
+    const fracStr = trCompact[2];
+    const frac = parseInt(fracStr, 10) / Math.pow(10, fracStr.length);
+    const amount = Math.round((whole + frac) * 1_000_000);
+    if (amount >= 1000) {
+      return {
+        amount,
+        description: (trCompact[3] || '').trim() || 'Tiền vào (nhập nhanh)',
+      };
+    }
+  }
+
+  // Pattern B: unit multiplier ("500k", "5.5tr", "2,5m", "150 nghìn")
+  const withUnit = input.match(
+    /^\+?\s*(\d+(?:[.,]\d{1,3})?)\s*(k|ng[àa]n|ngh[ìi]n|tr|tri[ệe]u|m|t[ỷy])\b(?:\s*(?:vnd|vnđ|đ|d)\b)?(?:\s+([\s\S]+))?$/i
+  );
+  if (withUnit) {
+    const numVal = parseFloat(withUnit[1].replace(',', '.'));
+    const unit = withUnit[2].toLowerCase();
+    let mult = 1;
+    if (unit === 'k' || unit.startsWith('ng')) mult = 1_000;
+    else if (unit === 'tr' || unit.startsWith('tri') || unit === 'm') mult = 1_000_000;
+    else if (unit.startsWith('t')) mult = 1_000_000_000;
+
+    const amount = Math.round(numVal * mult);
+    if (Number.isFinite(amount) && amount >= 1000) {
+      return {
+        amount,
+        description: (withUnit[3] || '').trim() || 'Tiền vào (nhập nhanh)',
+      };
+    }
+  }
+
+  // Pattern C: plain VND integer ("500000", "5.000.000", "5,000,000", "500000d", "500,000 VND")
+  const plain = input.match(
+    /^\+?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,12})(?:\s*(?:vnd|vnđ|đồng|đ|d))?(?:\s+([\s\S]+))?$/i
+  );
+  if (plain) {
+    const amount = parseVndAmountString(plain[1]);
+    if (amount && amount >= 1000) {
+      return {
+        amount,
+        description: (plain[2] || '').trim() || 'Tiền vào (nhập nhanh)',
+      };
+    }
+  }
+
+  return null;
+}
+
 module.exports = {
   htmlToPlainText,
   parseVndAmountString,
   extractTransactionDate,
   parseVietcombankEmail,
+  parseQuickIncomeInput,
 };

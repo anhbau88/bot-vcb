@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseVietcombankEmail } = require('./vcbParser');
+const { parseVietcombankEmail, parseQuickIncomeInput } = require('./vcbParser');
 const { matchExcludeKeyword } = require('./text');
 const { toVnDateKey } = require('./date');
 
@@ -82,4 +82,35 @@ test('parses real Vietcombank SMS Banking messages (INCOME & EXPENSE & 2-digit y
     text: 'Ma OTP cua Quy khach la 482910. Hieu luc trong 2 phut. Khong chia se ma nay.',
   });
   assert.equal(otp, null);
+});
+
+test('parseQuickIncomeInput recognizes Vietnamese amount formats automatically', () => {
+  assert.deepEqual(parseQuickIncomeInput('500000'), {
+    amount: 500000,
+    description: 'Tiền vào (nhập nhanh)',
+  });
+  assert.deepEqual(parseQuickIncomeInput('5.000.000 Khach coc'), {
+    amount: 5000000,
+    description: 'Khach coc',
+  });
+  assert.deepEqual(parseQuickIncomeInput('500k'), {
+    amount: 500000,
+    description: 'Tiền vào (nhập nhanh)',
+  });
+  assert.deepEqual(parseQuickIncomeInput('2.5tr Anh Minh thanh toan'), {
+    amount: 2500000,
+    description: 'Anh Minh thanh toan',
+  });
+  assert.deepEqual(parseQuickIncomeInput('1tr5 tien hang'), {
+    amount: 1500000,
+    description: 'tien hang',
+  });
+  assert.deepEqual(parseQuickIncomeInput('2,5m'), {
+    amount: 2500000,
+    description: 'Tiền vào (nhập nhanh)',
+  });
+  assert.equal(parseQuickIncomeInput('hello'), null);
+  assert.equal(parseQuickIncomeInput('5'), null);
+  assert.equal(parseQuickIncomeInput('/menu'), null);
+  assert.equal(parseQuickIncomeInput('-500k'), null);
 });

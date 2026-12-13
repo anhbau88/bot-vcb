@@ -65,11 +65,11 @@ Nếu bot bán hàng cũ (`tele-shop-bot`) vẫn đang chạy với token `@botb
 ---
 
 ## Các lệnh trên Telegram Bot
+- **Nhập thẳng số tiền** (VD: `500000`, `500k`, `2.5tr`, `1tr5 Khach thanh toan`) — Bot tự nhận diện là **Tiền vào (`INCOME`)**, cộng Thực dương ngay và có nút **`🗑️ Xóa (Nhập nhầm)`**
 - `/menu` — Bảng điều khiển dòng tiền hôm nay & nút bấm nhanh
 - `/homnay`, `/homqua`, `/7ngay`, `/thangnay` — Xem Thực dương theo khoảng ngày
 - `/dongbo` — Quét Gmail Vietcombank ngay lập tức
-- `/thu 5000000 Noi dung` — Ghi nhanh 1 khoản tiền vào
-- `/chi 150000 Noi dung` — Ghi nhanh 1 khoản tiền ra
+- `/chi 150k Noi dung` — Ghi nhanh 1 khoản tiền ra (nếu cần)
 - `/giaodich` — Danh sách giao dịch gần nhất kèm nút bấm **Loại trừ**
 - `/tukhoa`, `/them_tukhoa <từ>`, `/xoa_tukhoa <từ>` — Quản lý từ khóa vay/mượn
 - `/caidat`, `/gio_baocao 23:00`, `/chuky 5` — Cài đặt thông báo & lịch quét

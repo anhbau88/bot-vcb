@@ -14,7 +14,7 @@ const {
   toVnDateKey,
 } = require('../utils/date');
 const { escapeHtml, formatVnd, matchExcludeKeyword } = require('../utils/text');
-const { parseVndAmountString } = require('../utils/vcbParser');
+const { parseVndAmountString, parseQuickIncomeInput } = require('../utils/vcbParser');
 
 function createTelegramBot({ onReloadCron } = {}) {
   if (!config.BOT_TOKEN) {
@@ -77,14 +77,18 @@ function createTelegramBot({ onReloadCron } = {}) {
       .text('⬅️ Menu chính', 'nav_menu');
   }
 
-  function buildInstantAlertKeyboard(tx) {
+  function buildInstantAlertKeyboard(tx, { allowDelete = false } = {}) {
     const label = tx.isExcluded
       ? '✅ Bỏ loại trừ (Tính vào Thực dương)'
       : '🚫 Đánh dấu loại trừ (Vay/mượn)';
-    return new InlineKeyboard()
+    const kb = new InlineKeyboard()
       .text(label, `toggle_alert_${tx.id}`)
       .row()
       .text('📊 Xem tổng kết hôm nay', 'range_today');
+    if (allowDelete) {
+      kb.text('🗑️ Xóa (Nhập nhầm)', `delete_tx_${tx.id}`);
+    }
+    return kb;
   }
 
   async function sendInstantAlert(tx) {
@@ -148,6 +152,8 @@ function createTelegramBot({ onReloadCron } = {}) {
       s.lastSyncAt
         ? `🕒 Đồng bộ gần nhất: <i>${escapeHtml(formatVnDateTime(s.lastSyncAt))}</i>`
         : `🕒 Chưa có lần đồng bộ nào`,
+      `━━━━━━━━━━━━━━━━━━`,
+      `💡 <i>Gõ thẳng số tiền để ghi Tiền vào (VD: <code>500k</code>, <code>2.5tr Khach thanh toan</code>)</i>`,
     ].join('\n');
 
     const opts = {
@@ -307,20 +313,7 @@ function createTelegramBot({ onReloadCron } = {}) {
     });
   });
 
-  async function handleManualRecord(ctx, type) {
-    const raw = (ctx.match || '').trim();
-    const parts = raw.split(/\s+/);
-    const amount = parseVndAmountString(parts[0] || '');
-    if (!amount) {
-      const cmd = type === 'INCOME' ? '/thu' : '/chi';
-      return ctx.reply(
-        `👉 Cách ghi nhanh: <code>${cmd} 5000000 Khach chuyen khoan</code>`,
-        { parse_mode: 'HTML' }
-      );
-    }
-    const desc =
-      parts.slice(1).join(' ').trim() ||
-      (type === 'INCOME' ? 'Ghi nhận tiền vào thủ công' : 'Ghi nhận tiền ra thủ công');
+  async function recordQuickTransaction(ctx, type, amount, desc) {
     const s = db.getAllSettings();
     const matchedKw = matchExcludeKeyword(desc, s.excludeKeywords);
 
@@ -331,7 +324,7 @@ function createTelegramBot({ onReloadCron } = {}) {
       balanceAfter: null,
       accountNumber: null,
       description: desc,
-      rawSubject: 'Ghi nhanh Telegram',
+      rawSubject: 'Nhập nhanh Telegram',
       transactionDate: new Date(),
       isExcluded: Boolean(matchedKw),
       excludedReason: matchedKw ? `Tự động: ${matchedKw}` : null,
@@ -342,13 +335,26 @@ function createTelegramBot({ onReloadCron } = {}) {
       const { summary } = db.getSummaryForRange(created.dateKey, created.dateKey);
       await ctx.reply(buildInstantTxHtml(created, summary), {
         parse_mode: 'HTML',
-        reply_markup: buildInstantAlertKeyboard(created),
+        reply_markup: buildInstantAlertKeyboard(created, { allowDelete: true }),
       });
     }
   }
 
-  bot.command('thu', (ctx) => handleManualRecord(ctx, 'INCOME'));
-  bot.command('chi', (ctx) => handleManualRecord(ctx, 'EXPENSE'));
+  bot.command('chi', async (ctx) => {
+    const raw = (ctx.match || '').trim();
+    const parsed = parseQuickIncomeInput(raw);
+    if (!parsed) {
+      return ctx.reply(
+        `👉 Cách ghi tiền ra: <code>/chi 150k An trua</code> hoặc <code>/chi 150000 An trua</code>`,
+        { parse_mode: 'HTML' }
+      );
+    }
+    const desc =
+      parsed.description === 'Tiền vào (nhập nhanh)'
+        ? 'Tiền ra (nhập nhanh)'
+        : parsed.description;
+    await recordQuickTransaction(ctx, 'EXPENSE', parsed.amount, desc);
+  });
 
   bot.command('dongbo', async (ctx) => {
     const waitMsg = await ctx.reply('🔄 Đang quét hộp thư Gmail Vietcombank...');
@@ -503,11 +509,29 @@ function createTelegramBot({ onReloadCron } = {}) {
       text: updated.isExcluded ? '🚫 Đã loại trừ khỏi Thực dương!' : '✅ Đã tính lại vào Thực dương!',
     });
     const { summary } = db.getSummaryForRange(updated.dateKey, updated.dateKey);
+    const isManual = String(updated.messageId || '').startsWith('manual-');
     await ctx
       .editMessageText(buildInstantTxHtml(updated, summary), {
         parse_mode: 'HTML',
-        reply_markup: buildInstantAlertKeyboard(updated),
+        reply_markup: buildInstantAlertKeyboard(updated, { allowDelete: isManual }),
       })
+      .catch(() => undefined);
+  });
+
+  bot.callbackQuery(/^delete_tx_(\d+)$/, async (ctx) => {
+    const txId = parseInt(ctx.match[1], 10);
+    const deleted = db.deleteTransactionById(txId);
+    if (!deleted) {
+      return ctx.answerCallbackQuery({ text: 'Giao dịch đã được xóa trước đó.', show_alert: true });
+    }
+    await ctx.answerCallbackQuery({ text: '🗑️ Đã xóa giao dịch!' });
+    const { summary } = db.getSummaryForRange(deleted.dateKey, deleted.dateKey);
+    const netIcon = summary.netCashflow >= 0 ? '🟢' : '🔴';
+    await ctx
+      .editMessageText(
+        `🗑️ <b>Đã xóa giao dịch nhập nhầm</b> (${escapeHtml(formatVnd(deleted.amount))})\n${netIcon} Thực dương hiện tại: <b>${escapeHtml(formatVnd(summary.netCashflow, { showSign: true }))}</b>`,
+        { parse_mode: 'HTML', reply_markup: buildMainMenuKeyboard() }
+      )
       .catch(() => undefined);
   });
 
@@ -547,6 +571,11 @@ function createTelegramBot({ onReloadCron } = {}) {
   });
 
   bot.on('message:text', async (ctx) => {
+    const quickIncome = parseQuickIncomeInput(ctx.message.text);
+    if (quickIncome) {
+      await recordQuickTransaction(ctx, 'INCOME', quickIncome.amount, quickIncome.description);
+      return;
+    }
     await renderMainMenu(ctx, false);
   });
 
@@ -563,8 +592,7 @@ function createTelegramBot({ onReloadCron } = {}) {
         { command: '7ngay', description: 'Báo cáo 7 ngày gần nhất' },
         { command: 'thangnay', description: 'Báo cáo tháng này' },
         { command: 'dongbo', description: 'Quét Gmail Vietcombank ngay' },
-        { command: 'thu', description: 'Ghi nhanh tiền vào (/thu 500000 Noi dung)' },
-        { command: 'chi', description: 'Ghi nhanh tiền ra (/chi 150000 Noi dung)' },
+        { command: 'chi', description: 'Ghi nhanh tiền ra (/chi 150k Noi dung)' },
         { command: 'giaodich', description: 'Quản lý & loại trừ giao dịch' },
         { command: 'tukhoa', description: 'Từ khóa tự động loại trừ' },
         { command: 'baocao', description: 'Gửi thử báo cáo tổng kết' },

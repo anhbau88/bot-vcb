@@ -355,6 +355,13 @@ function toggleExclude(id, forceValue = null) {
   return getTransactionById(tx.id);
 }
 
+function deleteTransactionById(id) {
+  const tx = getTransactionById(id);
+  if (!tx) return null;
+  db.prepare('DELETE FROM transactions WHERE id = ?').run(tx.id);
+  return tx;
+}
+
 function reapplyExcludeKeywords(keywords) {
   const rows = db.prepare('SELECT id, description, raw_subject, is_excluded FROM transactions').all();
   let updated = 0;
@@ -489,6 +496,7 @@ module.exports = {
   getSummaryForRange,
   getDailyChartSeries,
   toggleExclude,
+  deleteTransactionById,
   reapplyExcludeKeywords,
   addSyncLog,
   getRecentLogs,
